@@ -8,9 +8,18 @@ BriefDesk is a Python-based desktop productivity application which integrates wi
 
 <img width="951" height="494" alt="Image" src="https://github.com/user-attachments/assets/2bb52f24-e878-47ad-8f6d-e3f485e26c53" />
 
+<br>
+<br>
+
 <img width="958" height="498" alt="Image" src="https://github.com/user-attachments/assets/a5c8693b-225e-49b4-b283-ed8b6c8901a7" />
 
+<br>
+<br>
+
 <img width="951" height="501" alt="Image" src="https://github.com/user-attachments/assets/84edeeaa-b808-4622-b9af-eb780b39c683" />
+
+<br>
+<br>
 
 <img width="956" height="500" alt="Image" src="https://github.com/user-attachments/assets/fc796aec-0636-4670-8151-7fd938ca57a5" />
 
