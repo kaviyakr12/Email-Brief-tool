@@ -1,18 +1,3 @@
-"""
-slm_classifier.py - local Small Language Model email classifier for BriefDesk.
-
-Talks to a local Ollama server (https://ollama.com), so email content never
-leaves the machine. Setup (once):
-
-    ollama pull qwen2.5:3b          # ~2 GB, good accuracy/speed balance
-    # lighter:  ollama pull qwen2.5:1.5b     better: ollama pull llama3.2:3b
-
-Override via environment variables if needed:
-    BRIEFDESK_MODEL, BRIEFDESK_OLLAMA_URL
-
-If Ollama is not running / model is missing, every function degrades
-gracefully (returns nothing) and the caller falls back to keyword rules.
-"""
 import json
 import os
 import re
