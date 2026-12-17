@@ -8,7 +8,13 @@ from datetime import datetime, timedelta
 import os
 import re
 
-# ================= KEYWORDS =================
+import slm_classifier as slm          # <-- local SLM (Ollama) with keyword fallback
+
+# How long one refresh may wait for the SLM before falling back to keywords
+# for the remaining (not yet classified) emails. They get picked up next refresh.
+SLM_TIME_BUDGET_SEC = 20
+
+# ================= KEYWORDS (fallback when the SLM is unavailable) =================
 VACATION_KEYWORDS = [
     "leave", "sick leave", "out of office", "not available",
     "casual leave", "medical leave", "cl", "el", "pl",
@@ -27,13 +33,8 @@ MEETING_KEYWORDS = [
     "eod", "end of the day", "cob", "close of business"
 ]
 
-HIGH_WORDS = [
-    "urgent", "asap", "as soon as possible", "immediate", "critical",
-    "important", "priority", "high priority", "most priority",
-    "top most priority", "action required", "deadline",
-    "eod", "end of the day", "cob", "close of business"
-]
-
+# (the original file defined HIGH_WORDS twice; the second definition always won,
+#  so only that one is kept)
 HIGH_WORDS    = ["urgent", "asap", "immediate", "critical", "important", "deadline", "action required", "priority"]
 MEDIUM_WORDS  = ["request", "pending", "review", "follow up", "reminder"]
 
@@ -47,7 +48,7 @@ def match(text, words):
     text = normalize(text)
     return any(re.search(rf"\b{re.escape(w)}\b", text) for w in words)
 
-# ================= PRIORITY =================
+# ================= PRIORITY (keyword fallback) =================
 def classify(subject, sender):
     combined = normalize(subject + " " + sender)
     if match(combined, HIGH_WORDS):
@@ -55,6 +56,16 @@ def classify(subject, sender):
     if match(combined, MEDIUM_WORDS) or "manager" in combined:
         return "medium"
     return "low"
+
+def classify_keywords(subject, sender):
+    """Old keyword logic, returned in the same shape as the SLM result."""
+    if match(subject, APPROVAL_KEYWORDS):
+        category = "approval"
+    elif match(subject, VACATION_KEYWORDS):
+        category = "vacation"
+    else:
+        category = "other"
+    return {"category": category, "priority": classify(subject, sender)}
 
 # ================= OUTLOOK CONNECTION =================
 def get_namespace():
@@ -142,7 +153,9 @@ def get_meetings(ns):
 def get_emails(ns):
     """
     Fetches ALL emails from the past 24 hours with no cap.
-    Each email is routed into emails / approvals / vacation bucket.
+    Each email is classified by the local SLM (category + priority) and routed
+    into emails / approvals / vacation. Emails the SLM could not handle (Ollama
+    down, time budget exceeded, bad output) use the keyword rules instead.
     """
     emails, approvals, vacation = [], [], []
     try:
@@ -153,6 +166,8 @@ def get_emails(ns):
         now     = datetime.now()
         last_24 = now - timedelta(days=1)
 
+        # ---- pass 1: read everything from Outlook (COM must stay on this thread) ----
+        raw = []
         for msg in msgs:
             try:
                 rt       = msg.ReceivedTime
@@ -162,29 +177,52 @@ def get_emails(ns):
                 if received < last_24:
                     break
 
-                subject  = msg.Subject or ""
-                sender   = str(msg.SenderName or "")
-                priority = classify(subject, sender)
-                time_str = received.strftime('%H:%M')
+                entry_id = msg.EntryID
+                # Only read the (slow) body for mails the SLM hasn't seen yet
+                body = ""
+                if not slm.is_cached(entry_id):
+                    try:
+                        body = (msg.Body or "")[:3000]
+                    except Exception:
+                        body = ""
 
-                entry = {
-                    "text":     f"{time_str} — {subject}",
-                    "subject":  subject,
-                    "sender":   sender,
-                    "time":     time_str,
-                    "id":       msg.EntryID,
-                    "priority": priority
-                }
-
-                if match(subject, APPROVAL_KEYWORDS):
-                    approvals.append(entry)
-                elif match(subject, VACATION_KEYWORDS):
-                    vacation.append(entry)
-                else:
-                    emails.append(entry)
-
+                raw.append({
+                    "id":      entry_id,
+                    "subject": msg.Subject or "",
+                    "sender":  str(msg.SenderName or ""),
+                    "body":    body,
+                    "time":    received.strftime('%H:%M'),
+                })
             except Exception:
                 continue
+
+        # ---- pass 2: SLM classification (cached, time-boxed) ----
+        ai = slm.classify_many(raw, budget=SLM_TIME_BUDGET_SEC)
+
+        # ---- pass 3: route into buckets ----
+        for r in raw:
+            res    = ai.get(r["id"])
+            source = "ai"
+            if res is None:
+                res    = classify_keywords(r["subject"], r["sender"])
+                source = "keywords"
+
+            entry = {
+                "text":     f"{r['time']} — {r['subject']}",
+                "subject":  r["subject"],
+                "sender":   r["sender"],
+                "time":     r["time"],
+                "id":       r["id"],
+                "priority": res["priority"],
+                "source":   source,          # "ai" or "keywords" (UI may ignore it)
+            }
+
+            if res["category"] == "approval":
+                approvals.append(entry)
+            elif res["category"] == "vacation":
+                vacation.append(entry)
+            else:
+                emails.append(entry)
 
     except Exception as e:
         print(f"Email fetch error: {e}")
@@ -277,5 +315,6 @@ def setup_tray():
 
 # ================= MAIN =================
 if __name__ == "__main__":
+    threading.Thread(target=slm.warm_up, daemon=True).start()   # preload model
     threading.Thread(target=setup_tray, daemon=True).start()
     create_window()
